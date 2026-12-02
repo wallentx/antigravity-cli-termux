@@ -170,6 +170,7 @@ jobs:
         jq
         tar
         python
+        patchelf
         clang
         glibc
         glibc-runner
