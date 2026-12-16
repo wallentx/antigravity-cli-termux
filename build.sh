@@ -42,7 +42,7 @@ Environment:
                                    Required if that binary cannot run on this host.
 
 Requirements:
-  - curl, jq, tar, python3
+  - curl, jq, tar, python3, patchelf
   - native aarch64 Termux clang, or \$ANDROID_NDK_HOME with an aarch64 Android clang
 EOF
 }
@@ -66,7 +66,7 @@ trap cleanup EXIT
 check_prereqs() {
   info "Checking build prerequisites..."
   local missing=()
-  for cmd in curl jq tar python3; do
+  for cmd in curl jq tar python3 patchelf; do
     if ! command -v "$cmd" &>/dev/null; then
       missing+=("$cmd")
     fi
@@ -229,6 +229,16 @@ dst.chmod(0o755)
 print(f"Patched parameters: ubfx={ubfx_count}, lsl={lsl_count}, mask={mask_count}, mmap={mmap_count}, faccessat2={faccessat2_count}")
 PY
 ok "Patched binary generated: bin/agy.va39"
+
+# Patch ELF interpreter and RUNPATH so agy.va39 can be executed directly under
+# standard Termux PREFIX (ensuring /proc/self/exe resolves to agy.va39 for plugin shims).
+termux_prefix="${PREFIX:-/data/data/com.termux/files/usr}"
+info "Patching ELF interpreter and RUNPATH on bin/agy.va39..."
+patchelf \
+  --set-interpreter "${termux_prefix}/glibc/lib/ld-linux-aarch64.so.1" \
+  --set-rpath "${termux_prefix}/glibc/lib" \
+  bin/agy.va39
+ok "ELF interpreter and RUNPATH patched."
 
 # Compile the native Termux C bootstrapper.
 info "Compiling native Termux C bootstrapper..."
