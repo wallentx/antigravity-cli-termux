@@ -151,7 +151,6 @@ jobs:
         tar
         glibc
         glibc-runner
-        resolv-conf
       copy-paths: |
         artifact
       env: |
@@ -207,7 +206,6 @@ jobs:
         ca-certificates
         glibc
         glibc-runner
-        resolv-conf
         tar
       copy-paths: |
         artifact
