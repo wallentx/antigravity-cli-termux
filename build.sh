@@ -196,21 +196,44 @@ data = bytearray(dst.read_bytes())
 def get(off): return struct.unpack_from("<I", data, off)[0]
 def put(off, word): struct.pack_into("<I", data, off, word)
 
-lo, hi = 0, len(data)
+def iter_exec_ranges(buf: bytearray):
+    if len(buf) < 64 or buf[:4] != b"\x7fELF" or buf[4] != 2 or buf[5] != 1:
+        raise ValueError("Unsupported binary format: expected little-endian ELF64")
+    e_phoff, e_shoff = struct.unpack_from("<QQ", buf, 32)
+    e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", buf, 54)
+    ranges = []
+    if e_shoff and e_shnum and e_shentsize >= 64:
+        SHT_NOBITS = 8
+        SHF_EXECINSTR = 0x4
+        for i in range(e_shnum):
+            off = e_shoff + i * e_shentsize
+            if off + 40 > len(buf):
+                break
+            _, sh_type, sh_flags, _, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", buf, off)
+            if sh_type != SHT_NOBITS and (sh_flags & SHF_EXECINSTR) and sh_size:
+                lo = (sh_offset + 3) & ~3
+                hi = min(sh_offset + sh_size, len(buf))
+                if hi - lo >= 4:
+                    ranges.append((lo, hi))
+    elif e_phoff and e_phnum and e_phentsize >= 56:
+        PT_LOAD = 1
+        PF_X = 0x1
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            if off + 40 > len(buf):
+                break
+            p_type, p_flags, p_offset, _, _, p_filesz = struct.unpack_from("<IIQQQQ", buf, off)
+            if p_type == PT_LOAD and (p_flags & PF_X) and p_filesz:
+                lo = (p_offset + 3) & ~3
+                hi = min(p_offset + p_filesz, len(buf))
+                if hi - lo >= 4:
+                    ranges.append((lo, hi))
+    if not ranges:
+        raise ValueError("No executable ELF sections or segments found")
+    return ranges
+
+exec_ranges = iter_exec_ranges(data)
 ubfx_count = lsl_count = mask_count = mmap_count = faccessat2_count = 0
-for off in range(lo, hi, 4):
-    w = get(off)
-    if (w & 0x7F800000) == 0x53000000:
-        immr, imms = (w >> 16) & 0x3F, (w >> 10) & 0x3F
-        if immr == 42 and imms == 44:
-            put(off, (w & ~((0x3F << 16) | (0x3F << 10))) | (35 << 16) | (37 << 10)); ubfx_count += 1
-        elif immr == 22 and imms == 21:
-            put(off, (w & ~((0x3F << 16) | (0x3F << 10))) | (29 << 16) | (28 << 10)); lsl_count += 1
-for off in range(lo, hi - 4, 4):
-    if get(off) == 0x92D3800A and get(off + 4) == 0xF2E0000A:
-        put(off, 0x9280000A); put(off + 4, 0xD35DFD4A); mask_count += 1
-for off in range(lo, hi, 4):
-    if get(off) == 0xF2E00029: put(off, 0xD3596129); mmap_count += 1
 word_rewrites = {
     0xD2C20009: 0xD2C00409, 0xD2C2000A: 0xD2C0040A, 0xF2C20008: 0xF2DFF408,
     0xF2C20009: 0xF2DFF409, 0xD2C10009: 0xD2C00209, 0xD2C1000A: 0xD2C0020A,
@@ -218,14 +241,29 @@ word_rewrites = {
     0x92560A6A: 0x925D0A6A, 0xD2C3000D: 0xD2C0060D, 0xD2C3000C: 0xD2C0060C,
     0xD2C08008: 0xD2C00108,
 }
-for off in range(lo, hi, 4):
-    w = get(off)
-    if w in word_rewrites: put(off, word_rewrites[w])
-for off in range(0, len(data) - 12, 4):
-    if get(off) == 0xAA1F03E5 and get(off + 4) == 0xAA1F03E6 and get(off + 8) == 0xD28036E0 and (get(off + 12) & 0xFC000000) == 0x94000000:
-        put(off + 8, 0xD2800600); faccessat2_count += 1
+for lo, hi in exec_ranges:
+    for off in range(lo, hi - 3, 4):
+        w = get(off)
+        if (w & 0x7F800000) == 0x53000000:
+            immr, imms = (w >> 16) & 0x3F, (w >> 10) & 0x3F
+            if immr == 42 and imms == 44:
+                put(off, (w & ~((0x3F << 16) | (0x3F << 10))) | (35 << 16) | (37 << 10)); ubfx_count += 1
+            elif immr == 22 and imms == 21:
+                put(off, (w & ~((0x3F << 16) | (0x3F << 10))) | (29 << 16) | (28 << 10)); lsl_count += 1
+    for off in range(lo, hi - 7, 4):
+        if get(off) == 0x92D3800A and get(off + 4) == 0xF2E0000A:
+            put(off, 0x9280000A); put(off + 4, 0xD35DFD4A); mask_count += 1
+    for off in range(lo, hi - 3, 4):
+        if get(off) == 0xF2E00029: put(off, 0xD3596129); mmap_count += 1
+    for off in range(lo, hi - 3, 4):
+        w = get(off)
+        if w in word_rewrites: put(off, word_rewrites[w])
+    for off in range(lo, hi - 15, 4):
+        if get(off) == 0xAA1F03E5 and get(off + 4) == 0xAA1F03E6 and get(off + 8) == 0xD28036E0 and (get(off + 12) & 0xFC000000) == 0x94000000:
+            put(off + 8, 0xD2800600); faccessat2_count += 1
 dst.write_bytes(data)
 dst.chmod(0o755)
+print(f"Scanned {len(exec_ranges)} executable ELF range(s)")
 print(f"Patched parameters: ubfx={ubfx_count}, lsl={lsl_count}, mask={mask_count}, mmap={mmap_count}, faccessat2={faccessat2_count}")
 PY
 ok "Patched binary generated: bin/agy.va39"
