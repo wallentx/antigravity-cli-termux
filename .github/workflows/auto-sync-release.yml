@@ -112,6 +112,9 @@ jobs:
         env:
           AGY_VERSION: ${{ steps.check_version.outputs.version }}
         run: |
+          if ! command -v patchelf >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y patchelf
+          fi
           ./build.sh
 
       - name: Package Standalone Archive

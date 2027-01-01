@@ -734,6 +734,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    // Execute agy.va39 directly under standard Termux PREFIX so /proc/self/exe
+    // resolves to agy.va39 rather than ld-linux-aarch64.so.1 (needed by plugin shims).
+    int direct_exec = strcmp(prefix_path, "/data/data/com.termux/files/usr") == 0;
+
     // We allocate enough space for: qemu + loader + "--library-path" + lib_path
     // + patched_bin + user args + NULL
     int new_argc = argc + 6;
@@ -747,10 +751,14 @@ int main(int argc, char **argv) {
         new_argv[arg_idx++] = (char *)qemu;
         exec_target = qemu;
         exec_error = "[agy-termux] execv (qemu) failed";
+    } else if (direct_exec) {
+        exec_target = patched_bin;
     }
-    new_argv[arg_idx++] = (char *)loader;
-    new_argv[arg_idx++] = "--library-path";
-    new_argv[arg_idx++] = lib_path;
+    if (!direct_exec) {
+        new_argv[arg_idx++] = (char *)loader;
+        new_argv[arg_idx++] = "--library-path";
+        new_argv[arg_idx++] = lib_path;
+    }
     new_argv[arg_idx++] = patched_bin;
 
     for (int i = 1; i < argc; i++) {
